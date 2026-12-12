@@ -68,6 +68,21 @@ def finra():
     return sorted(out, key=lambda x: x["m"])
 
 
+def wilshire_monthly():
+    """Wilshire 5000 全市值指數月收盤（Yahoo ^W5000）。官方說法：1 點約等於 10 億美元市值，所以點數≈美股總市值（十億美元）。"""
+    r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EW5000",
+                     params={"period1": 852076800, "period2": int(time.time()) + 86400, "interval": "1mo"}, headers=UA, timeout=60)
+    r.raise_for_status()
+    res = r.json()["chart"]["result"][0]
+    out = {}
+    for t, c in zip(res["timestamp"], res["indicators"]["quote"][0]["close"]):
+        if c:
+            out[dt.datetime.utcfromtimestamp(t + 86400 * 3).strftime("%Y-%m")] = round(c, 1)  # 月線標在月初，收盤＝月底
+    if len(out) < 100:
+        raise RuntimeError(f"W5000 筆數異常：{len(out)}")
+    return out
+
+
 def main():
     data = load()
     tw = {x["d"]: x for x in data["tw"]}
@@ -108,13 +123,22 @@ def main():
         tw[ds] = row
     data["tw"] = sorted(tw.values(), key=lambda x: x["d"])
 
+    old_mcap = {x["m"]: x.get("mcap") for x in data.get("us", [])}
     try:
         data["us"] = finra()
     except Exception as e:
         errors.append(f"FINRA：{e}")
+    # 美股總市值（十億美元）→ App 算融資負債比＝debit（百萬）÷(mcap×1000)
+    try:
+        w = wilshire_monthly()
+    except Exception as e:
+        errors.append(f"W5000：{e}"); w = {}
+    for x in data["us"]:
+        v = w.get(x["m"]) or old_mcap.get(x["m"])
+        if v: x["mcap"] = v
 
     data["updated"] = dt.datetime.now(TW).strftime("%Y-%m-%d %H:%M")
-    data["units"] = {"tw": "TWD", "us": "USD million"}
+    data["units"] = {"tw": "TWD", "us": "debit=USD million, mcap=Wilshire 5000 points≈USD billion"}
     OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     last = data["tw"][-1] if data["tw"] else {}
     print(f"tw {len(data['tw'])} 筆，最新 {last}；us {len(data['us'])} 筆，最新 {data['us'][-1] if data['us'] else None}")
